@@ -11,6 +11,19 @@
 
 FlareSolverr is a proxy server to bypass Cloudflare and DDoS-GUARD protection.
 
+## About this fork: security-patched image
+
+This fork tracks [FlareSolverr/FlareSolverr](https://github.com/FlareSolverr/FlareSolverr) and publishes a Docker image that is rebuilt every week from the latest upstream release, so it carries current Debian security updates (notably Chromium) between upstream releases. The application code is unchanged.
+
+```
+docker pull ghcr.io/mattew124/flaresolverr:latest
+```
+
+- Tags: `latest` and `<upstream-version>-patched.<yyyymmdd>` (linux/amd64, linux/arm64).
+- `Dockerfile`: runs `apt-get upgrade` at build time and moves the real `chromedriver` binary (current Debian packages ship it as a symlink).
+- A rebuild is only published if its fixable HIGH/CRITICAL vulnerability count (Trivy) is no worse than the currently published image. Each image carries a CycloneDX SBOM and build provenance attestation (`gh attestation verify oci://ghcr.io/mattew124/flaresolverr:latest --owner mattew124`).
+- Upstream `master` and release tags are merged in weekly; a conflict opens an issue.
+
 ## How it works
 
 FlareSolverr starts a proxy server, and it waits for user requests in an idle state using few resources.

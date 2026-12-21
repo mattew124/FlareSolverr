@@ -27,8 +27,9 @@ WORKDIR /app
     # Install dummy packages
 RUN dpkg -i /libgl1-mesa-dri.deb \
     && dpkg -i /adwaita-icon-theme.deb \
-    # Install dependencies
+    # Install dependencies, taking the current Debian security updates
     && apt-get update \
+    && apt-get -y upgrade \
     && apt-get install -y --no-install-recommends chromium chromium-common chromium-driver xvfb dumb-init \
         procps curl vim xauth \
     # Remove temporary files and hardware decoding libraries
@@ -37,7 +38,9 @@ RUN dpkg -i /libgl1-mesa-dri.deb \
     && rm -f /usr/lib/x86_64-linux-gnu/mfx/* \
     # Create flaresolverr user
     && useradd --home-dir /app --shell /bin/sh flaresolverr \
-    && mv /usr/bin/chromedriver chromedriver \
+    # /usr/bin/chromedriver is a symlink in current Debian packages: move the real binary
+    && mv "$(readlink -f /usr/bin/chromedriver)" chromedriver \
+    && rm -f /usr/bin/chromedriver \
     && chown -R flaresolverr:flaresolverr . \
     # Create config dir
     && mkdir /config \

@@ -1,0 +1,62 @@
+name: Sync upstream
+
+# Merges FlareSolverr/FlareSolverr master and release tags into this fork weekly,
+# then triggers a rebuild. On a merge conflict it opens an issue instead.
+
+on:
+  schedule:
+    - cron: "17 2 * * 1"
+  workflow_dispatch:
+
+permissions: {}
+
+jobs:
+  sync:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write   # push the merge and tags
+      issues: write     # report conflicts
+      actions: write    # dispatch the rebuild
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream https://github.com/FlareSolverr/FlareSolverr.git
+          git fetch --no-tags upstream master
+          git fetch upstream 'refs/tags/v*:refs/tags/v*' || true
+          if ! git merge-base --is-ancestor upstream/master HEAD; then
+            if git merge --no-commit --no-ff upstream/master; then ok=true; else ok=conflict; fi
+            # The fork owns .github/workflows (GITHUB_TOKEN may not modify workflow files)
+            git ls-tree -r --name-only HEAD -- .github/workflows | xargs -r git checkout HEAD --
+            git ls-files -- .github/workflows | while read -r f; do
+              git cat-file -e "HEAD:$f" 2>/dev/null || git rm -qf -- "$f"
+            done
+            if [ -n "$(git diff --name-only --diff-filter=U)" ]; then ok=conflict; fi
+            if [ "$ok" = conflict ]; then
+              git merge --abort || true
+              echo "result=conflict" >> "$GITHUB_OUTPUT"; exit 0
+            fi
+            git commit -q -m "Merge upstream FlareSolverr/FlareSolverr master"
+          fi
+          git push origin HEAD:master --tags
+          echo "result=ok" >> "$GITHUB_OUTPUT"
+
+      - name: Trigger rebuild
+        if: steps.merge.outputs.result == 'ok'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh workflow run rebuild.yml --ref master
+
+      - name: Open an issue on conflict
+        if: steps.merge.outputs.result == 'conflict'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh issue create --title "Upstream sync conflict ($(date -u +%F))" \
+            --body "Merging FlareSolverr/FlareSolverr master into this fork conflicted. Resolve manually: \`git fetch upstream && git merge upstream/master\`. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"

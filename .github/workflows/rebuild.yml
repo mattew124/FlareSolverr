@@ -1,0 +1,165 @@
+name: Rebuild patched image
+
+# Rebuilds the latest upstream release with current Debian security updates and
+# publishes it to GHCR. Fails (and publishes nothing) if the new image has more
+# fixable HIGH/CRITICAL vulnerabilities than the image currently published.
+
+on:
+  schedule:
+    - cron: "17 3 * * 1"
+  push:
+    branches: [master]
+    paths-ignore: ["**.md"]
+  workflow_dispatch:
+
+concurrency:
+  group: rebuild
+  cancel-in-progress: false
+
+env:
+  IMAGE: ghcr.io/mattew124/flaresolverr
+  TRIVY: ghcr.io/aquasecurity/trivy:0.76.2
+
+jobs:
+  scan:
+    name: Build and scan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      stamp: ${{ steps.ver.outputs.stamp }}
+    steps:
+      - name: Checkout fork (Dockerfile and workflows)
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: fork
+          fetch-depth: 0
+
+      - name: Select latest upstream release
+        id: ver
+        run: |
+          tag=$(git -C fork tag --list 'v[0-9]*.[0-9]*.[0-9]*' --sort=-v:refname | head -n1)
+          [ -n "$tag" ] || { echo "no release tag found"; exit 1; }
+          echo "tag=$tag" >> "$GITHUB_OUTPUT"
+          echo "version=${tag#v}" >> "$GITHUB_OUTPUT"
+          echo "stamp=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
+
+      - name: Assemble build context (release source + fork Dockerfile)
+        env:
+          TAG: ${{ steps.ver.outputs.tag }}
+        run: |
+          git -C fork worktree add ../src "$TAG"
+          cp fork/Dockerfile src/Dockerfile
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - name: Build (linux/amd64, local)
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src
+          platforms: linux/amd64
+          load: true
+          tags: candidate:scan
+          cache-from: type=gha,scope=rebuild
+          cache-to: type=gha,scope=rebuild,mode=max
+
+      - name: Smoke test
+        run: |
+          docker run -d --name fs -p 127.0.0.1:8191:8191 candidate:scan
+          for i in $(seq 1 30); do curl -sf http://127.0.0.1:8191/health && break; sleep 2; done
+          curl -sf http://127.0.0.1:8191/health
+          docker logs fs 2>&1 | tail -5
+          docker rm -f fs
+
+      - name: Regression guard (fixable HIGH/CRITICAL vs published image)
+        run: |
+          count() {
+            docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$HOME/.cache/trivy:/root/.cache/trivy" "$TRIVY" \
+              image --quiet --scanners vuln --ignore-unfixed --severity HIGH,CRITICAL --format json "$1" \
+            | jq '[.Results[]?.Vulnerabilities[]?.VulnerabilityID] | unique | length'
+          }
+          new=$(count candidate:scan)
+          if docker pull -q "$IMAGE:latest" >/dev/null 2>&1; then
+            old=$(count "$IMAGE:latest")
+          else
+            old=999999
+            echo "no published image yet; baseline is unbounded"
+          fi
+          echo "fixable HIGH/CRITICAL distinct CVEs: published=$old candidate=$new"
+          echo "### Regression guard" >> "$GITHUB_STEP_SUMMARY"
+          echo "Fixable HIGH/CRITICAL (distinct): published **$old**, candidate **$new**" >> "$GITHUB_STEP_SUMMARY"
+          if [ "$new" -gt "$old" ]; then
+            echo "::error::candidate image is worse than the published one"
+            exit 1
+          fi
+
+  publish:
+    name: Publish
+    needs: scan
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      packages: write
+      id-token: write
+      attestations: write
+    steps:
+      - name: Checkout fork
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: fork
+          fetch-depth: 0
+
+      - name: Assemble build context
+        env:
+          TAG: v${{ needs.scan.outputs.version }}
+        run: |
+          git -C fork worktree add ../src "$TAG"
+          cp fork/Dockerfile src/Dockerfile
+
+      - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1 # v4.4.0
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      - uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push (amd64, arm64)
+        id: push
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: src
+          platforms: linux/amd64,linux/arm64
+          push: true
+          provenance: false
+          sbom: false
+          tags: |
+            ${{ env.IMAGE }}:latest
+            ${{ env.IMAGE }}:${{ needs.scan.outputs.version }}-patched.${{ needs.scan.outputs.stamp }}
+          labels: |
+            org.opencontainers.image.source=https://github.com/${{ github.repository }}
+            org.opencontainers.image.version=${{ needs.scan.outputs.version }}-patched.${{ needs.scan.outputs.stamp }}
+          cache-from: type=gha,scope=rebuild
+
+      - name: CycloneDX SBOM
+        env:
+          DIGEST: ${{ steps.push.outputs.digest }}
+        run: |
+          docker run --rm -v "$HOME/.cache/trivy:/root/.cache/trivy" "$TRIVY" \
+            image --quiet --format cyclonedx "$IMAGE@$DIGEST" > sbom.cdx.json
+          jq '.components | length' sbom.cdx.json
+
+      - uses: actions/attest-sbom@c604332985a26aa8cf1bdc465b92731239ec6b9e # v4.1.0
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          sbom-path: sbom.cdx.json
+          push-to-registry: true
+
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-name: ${{ env.IMAGE }}
+          subject-digest: ${{ steps.push.outputs.digest }}
+          push-to-registry: true
