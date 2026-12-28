@@ -51,6 +51,8 @@ VOLUME /config
 # Install Python dependencies
 COPY requirements.txt .
 RUN pip install -r requirements.txt \
+    # The release pins certifi; always take the current CA bundle
+    && pip install --upgrade certifi \
     # Remove temporary files
     && rm -rf /root/.cache
 
