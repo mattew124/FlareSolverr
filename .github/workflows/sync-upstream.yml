@@ -51,12 +51,15 @@ jobs:
         if: steps.merge.outputs.result == 'ok'
         env:
           GH_TOKEN: ${{ github.token }}
+          # Without this gh picks the "upstream" remote added above
+          GH_REPO: ${{ github.repository }}
         run: gh workflow run rebuild.yml --ref master
 
       - name: Open an issue on conflict
         if: steps.merge.outputs.result == 'conflict'
         env:
           GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
         run: |
           gh issue create --title "Upstream sync conflict ($(date -u +%F))" \
             --body "Merging FlareSolverr/FlareSolverr master into this fork conflicted. Resolve manually: \`git fetch upstream && git merge upstream/master\`. Run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
