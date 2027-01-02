@@ -15,6 +15,10 @@ die() { echo "ship: $*" >&2; exit 1; }
 repo="${SHIP_REPO:-mattew124/FlareSolverr}"
 pr="${1:-}"
 [[ "$pr" =~ ^[0-9]+$ ]] || die "usage: scripts/ship.sh <number>"
+# One merge at a time across checkouts, where the machine has a queue for it.
+if [ -z "${SHIP_QUEUED:-}" ] && command -v ship-queue >/dev/null 2>&1; then
+    exec ship-queue --repo "$repo" --pr "$pr" -- "$0" "$@"
+fi
 
 info="$(gh api "repos/$repo/pulls/$pr")" || die "can't read PR #$pr"
 [ "$(jq -r .state <<<"$info")" = open ] || die "PR #$pr is not open"
